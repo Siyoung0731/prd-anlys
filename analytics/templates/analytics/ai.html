@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 분석</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#1d2530; --mute:#6b7685; --line:#e2e6ec; --accent:#2457d6;
+          --ok:#1f8a4c; --warn:#c77a00; --bad:#c9342b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 "Segoe UI","Malgun Gothic",system-ui,sans-serif; }
+  header { background:var(--ink); color:#fff; padding:18px 24px; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:2px 0 0; color:#aeb7c4; font-size:13px; }
+  header a { color:#aeb7c4; }
+  main { max-width:1200px; margin:20px auto; padding:0 16px; display:grid; gap:16px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px 18px; }
+  h2 { margin:0 0 4px; font-size:17px; }
+  .sub { margin:0 0 12px; color:var(--mute); font-size:13px; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin-bottom:12px; }
+  label { display:grid; gap:2px; font-size:12px; color:var(--mute); }
+  select, input { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:5px; background:#fff; color:var(--ink); }
+  button { font:inherit; padding:6px 14px; border:0; border-radius:5px; background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--accent); border:1px solid var(--accent); }
+  button:disabled { opacity:.5; cursor:wait; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); }
+  th { font-size:12px; color:var(--mute); font-weight:600; }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+  tr.best td { background:#e8f5ed; font-weight:600; }
+  .msg { font-size:14px; color:var(--mute); padding:6px 0; }
+  .msg.err { color:var(--bad); }
+  .grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:16px; }
+  .bar { height:10px; background:var(--accent); border-radius:3px; min-width:1px; }
+  .tag { font-size:12px; font-weight:600; color:#fff; padding:1px 9px; border-radius:10px; }
+  .tag.up { background:var(--bad); } .tag.down { background:var(--ok); } .tag.flat { background:var(--mute); }
+  .tag.high { background:var(--bad); } .tag.low { background:var(--warn); }
+  .fc { border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  .fc h3 { margin:0 0 6px; font-size:15px; display:flex; justify-content:space-between; align-items:center; }
+  svg { width:100%; height:130px; display:block; }
+  .legend { font-size:12px; color:var(--mute); display:flex; gap:12px; margin-top:4px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI 분석</h1>
+  <p><a href="/">← 생산 실적 분석</a> &nbsp;·&nbsp; <a href="/monitor/">라인 모니터링</a> &nbsp;·&nbsp; 데이터셋: <span id="ds">-</span></p>
+</header>
+<main>
+  <section>
+    <h2>1. 예측 모델 비교 · 학습</h2>
+    <p class="sub">“불량률이 기준 이상인 날”을 예측하는 모델을 교차검증으로 비교하고, 선택한 모델로 학습합니다.</p>
+    <div class="row">
+      <label>불량 기준 (불량률)<input id="thr" type="number" step="0.005" min="0.001" max="1" value="0.03"></label>
+      <button id="cmp">모델 비교</button>
+      <label>학습할 모델<select id="mt"></select></label>
+      <button id="trn" class="ghost">이 모델로 학습</button>
+    </div>
+    <div id="cmpOut"></div>
+    <div id="trnOut"></div>
+    <div id="hist"></div>
+  </section>
+
+  <section>
+    <h2>2. 이상 탐지</h2>
+    <p class="sub">라인별 일일 불량률이 평소와 크게 다른 날을 찾습니다. (라인당 최소 7일치 필요)</p>
+    <div class="row">
+      <label>방법<select id="am"><option value="zscore">robust z-score</option><option value="iforest">IsolationForest</option></select></label>
+      <label>z 기준<input id="az" type="number" step="0.5" min="1" max="10" value="3"></label>
+      <label>라인<select id="al"><option value="">전체</option></select></label>
+      <button id="anm">탐지</button>
+    </div>
+    <div id="anOut"></div>
+  </section>
+
+  <section>
+    <h2>3. 불량률 추세 예측</h2>
+    <p class="sub">최근 60일 추세를 직선으로 맞춰 향후 불량률을 예측합니다. 음영은 95% 오차 범위입니다.</p>
+    <div class="row">
+      <label>예측 일수<input id="fd" type="number" min="1" max="30" value="7"></label>
+      <label>라인<select id="fl"><option value="">전체</option></select></label>
+      <button id="fcb">예측</button>
+    </div>
+    <div id="fcOut" class="grid2"></div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const NS = 'http://www.w3.org/2000/svg';
+const pct = v => (v * 100).toFixed(2) + '%';
+const MODELS = {logistic:'로지스틱 회귀', random_forest:'랜덤 포레스트', gradient_boosting:'그래디언트 부스팅'};
+const TREND = {up:'상승 ↗', down:'하락 ↘', flat:'유지 →'};
+function el(tag, props = {}, ...kids) { const e = document.createElement(tag); Object.assign(e, props); kids.flat().forEach(k => e.append(k)); return e; }
+function sv(tag, attrs = {}) { const e = document.createElementNS(NS, tag); Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v)); return e; }
+const msg = (t, err) => el('div', {className: 'msg' + (err ? ' err' : ''), textContent: t});
+function table(heads, rows, cls) {
+  return el('table', {}, el('thead', {}, el('tr', {}, heads.map(([h, n]) => el('th', {textContent: h, className: n ? 'n' : ''})))),
+    el('tbody', {}, rows.map(r => el('tr', {className: r.cls || ''}, r.cells.map(([c, n]) => el('td', {className: n ? 'n' : ''}, c))))));
+}
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || (d.detail) || JSON.stringify(d));
+  return d;
+}
+const post = (url, body) => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+async function run(btn, out, fn) {
+  btn.disabled = true; out.replaceChildren(msg('분석 중…'));
+  try { await fn(); } catch (e) { out.replaceChildren(msg(e.message, true)); }
+  btn.disabled = false;
+}
+
+async function init() {
+  $('#mt').append(...Object.entries(MODELS).map(([k, v]) => el('option', {value: k, textContent: v})));
+  try {
+    const ds = await api('/api/uploads/');
+    if (!ds.length) { $('#ds').textContent = '없음 — 먼저 CSV를 업로드하세요'; return; }
+    $('#ds').textContent = `#${ds[0].id} ${ds[0].filename} (${ds[0].row_count}행)`;
+    const a = await api('/api/analysis/?group_by=line&period=month');
+    const lines = [...new Set(a.results.map(r => r.line))];
+    for (const id of ['#al', '#fl']) $(id).append(...lines.map(l => el('option', {value: l, textContent: l})));
+  } catch (e) { $('#ds').textContent = '불러오기 실패'; }
+  loadHistory();
+}
+
+async function loadHistory() {
+  const h = await api('/api/model/history/').catch(() => []);
+  $('#hist').replaceChildren(...(h.length ? [el('p', {className: 'sub', textContent: '학습 이력 (최신순)'}),
+    table([['버전'], ['모델'], ['불량 기준', 1], ['행 수', 1], ['ROC-AUC', 1], ['학습 시각']],
+      h.slice(0, 8).map(i => ({cells: [[`v${i.version}`], [i.model_label || '로지스틱 회귀'], [pct(i.threshold), 1], [i.rows, 1],
+        [i.metrics && i.metrics.roc_auc != null ? i.metrics.roc_auc.toFixed(3) : '-', 1], [new Date(i.trained_at).toLocaleString('ko-KR')]]})))] : []));
+}
+
+$('#cmp').onclick = e => run(e.target, $('#cmpOut'), async () => {
+  const d = await post('/api/model/compare/', {threshold: +$('#thr').value});
+  $('#mt').value = d.best;
+  $('#cmpOut').replaceChildren(
+    table([['모델'], ['ROC-AUC (평균)', 1], ['± 표준편차', 1], ['정확도', 1]],
+      d.results.map(r => ({cls: r.model_type === d.best ? 'best' : '', cells: [[r.model_label + (r.model_type === d.best ? ' ★' : '')],
+        [r.roc_auc.toFixed(3), 1], [r.roc_auc_std.toFixed(3), 1], [pct(r.accuracy), 1]]}))),
+    msg(`${d.cv_folds}-fold 교차검증 · ${d.rows}행 · ROC-AUC가 가장 높은 모델(★)을 학습 대상으로 선택해 두었습니다.`));
+});
+
+$('#trn').onclick = e => run(e.target, $('#trnOut'), async () => {
+  const d = await post('/api/model/train/', {threshold: +$('#thr').value, model_type: $('#mt').value});
+  const max = Math.max(...d.feature_importance.map(f => f.importance), 1e-9);
+  const m = d.metrics && d.metrics.roc_auc != null ? `hold-out ROC-AUC ${d.metrics.roc_auc.toFixed(3)} · 정확도 ${pct(d.metrics.accuracy)}` : '표본이 적어 hold-out 평가는 생략됨';
+  $('#trnOut').replaceChildren(
+    msg(`v${d.version} ${d.model_label} 학습 완료 · ${d.rows}행 · ${m}`),
+    table([['특성 중요도 (ROC-AUC 하락폭)'], [''], ['', 1]],
+      d.feature_importance.map(f => ({cells: [[f.label], [el('div', {className: 'bar', style: `width:${Math.max(f.importance, 0) / max * 100}%`})], [f.importance.toFixed(3), 1]]}))));
+  loadHistory();
+});
+
+$('#anm').onclick = e => run(e.target, $('#anOut'), async () => {
+  const q = new URLSearchParams({method: $('#am').value, threshold: $('#az').value});
+  if ($('#al').value) q.set('line', $('#al').value);
+  const d = await api('/api/ai/anomalies/?' + q);
+  const note = d.skipped_lines.length ? ` (데이터 부족으로 제외: ${d.skipped_lines.join(', ')})` : '';
+  $('#anOut').replaceChildren(d.anomalies.length
+    ? table([['라인'], ['날짜'], ['불량률', 1], ['평소(중앙값)', 1], ['이상 점수', 1], ['방향']],
+        d.anomalies.map(a => ({cells: [[a.line], [a.date], [pct(a.defect_rate), 1], [pct(a.expected_rate), 1], [a.score.toFixed(2), 1],
+          [el('span', {className: 'tag ' + a.direction, textContent: a.direction === 'high' ? '높음' : '낮음'})]]})))
+    : msg(`이상 징후가 없습니다. (${d.days_analyzed}일 분석)${note}`));
+  if (d.anomalies.length) $('#anOut').append(msg(`${d.days_analyzed}일 분석, ${d.anomalies.length}건 탐지${note}`));
+});
+
+function fcChart(l) {
+  const W = 400, H = 130, P = 6;
+  const pts = [...l.history.map(h => ({...h, f: false})), ...l.forecast.map(h => ({...h, f: true}))];
+  const max = Math.max(...pts.map(p => p.upper ?? p.defect_rate), 1e-9) * 1.1;
+  const x = i => P + i * (W - 2 * P) / Math.max(pts.length - 1, 1);
+  const y = v => H - P - v / max * (H - 2 * P);
+  const svg = sv('svg', {viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none'});
+  const n = l.history.length, F = l.forecast;
+  svg.append(sv('polygon', {fill: '#2457d6', opacity: .12, points:
+    F.map((p, i) => `${x(n + i)},${y(p.upper)}`).join(' ') + ' ' + F.map((p, i) => `${x(n + F.length - 1 - i)},${y(F[F.length - 1 - i].lower)}`).join(' ')}));
+  svg.append(sv('polyline', {fill: 'none', stroke: '#6b7685', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke',
+    points: l.history.map((h, i) => `${x(i)},${y(h.defect_rate)}`).join(' ')}));
+  svg.append(sv('polyline', {fill: 'none', stroke: '#2457d6', 'stroke-width': 2, 'stroke-dasharray': '5 4', 'vector-effect': 'non-scaling-stroke',
+    points: [l.history[n - 1], ...F].map((p, i) => `${x(n - 1 + i)},${y(p.defect_rate)}`).join(' ')}));
+  return svg;
+}
+
+$('#fcb').onclick = e => run(e.target, $('#fcOut'), async () => {
+  const q = new URLSearchParams({days: $('#fd').value});
+  if ($('#fl').value) q.set('line', $('#fl').value);
+  const d = await api('/api/ai/forecast/?' + q);
+  const note = d.skipped_lines.length ? `데이터 부족으로 제외: ${d.skipped_lines.join(', ')}` : '';
+  $('#fcOut').replaceChildren(...(d.lines.length ? d.lines.map(l => {
+    const last = l.forecast[l.forecast.length - 1];
+    return el('div', {className: 'fc'},
+      el('h3', {}, el('span', {textContent: l.line + ' 라인'}), el('span', {className: 'tag ' + l.trend, textContent: TREND[l.trend]})),
+      fcChart(l),
+      el('div', {className: 'legend'}, el('span', {textContent: '── 실적'}), el('span', {textContent: '- - 예측'}), el('span', {textContent: '▒ 95% 범위'})),
+      el('p', {className: 'sub', textContent: `최근 7일 평균 ${pct(l.recent_rate)} → ${last.date} 예측 ${pct(last.defect_rate)} (${pct(last.lower)} ~ ${pct(last.upper)})`}));
+  }) : [msg('예측할 수 있는 라인이 없습니다. (라인당 최소 7일치 필요) ' + note)]));
+});
+
+init();
+</script>
+</body>
+</html>

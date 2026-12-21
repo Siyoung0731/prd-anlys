@@ -190,3 +190,97 @@ class MonitorTests(APITestCase):
         LineReading.objects.create(line='C', recorded_at=timezone.now(), produced_qty=0, defect_qty=0)
         c = self.client.get('/api/monitor/').data['lines'][2]
         self.assertEqual((c['status'], c['quality']), ('idle', None))
+
+
+class ModelUpgradeTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        self.upload(synthetic_rows())
+
+    def test_train_each_model_type_and_importance(self):
+        for mt in ('logistic', 'random_forest', 'gradient_boosting'):
+            r = self.client.post('/api/model/train/', {'threshold': 0.04, 'model_type': mt}, format='json')
+            self.assertEqual(r.status_code, 201, r.data)
+            self.assertEqual(r.data['model_type'], mt)
+            self.assertEqual({f['feature'] for f in r.data['feature_importance']},
+                             {'line', 'produced_qty', 'weekday', 'month'})
+            p = self.client.post('/api/model/predict/', {'line': 'B', 'produced_qty': 700, 'date': '2026-02-02'}, format='json')
+            self.assertEqual(p.status_code, 200)
+            self.assertTrue(p.data['predicted_defect'])  # line B is clearly worse
+
+    def test_unknown_model_type_rejected(self):
+        r = self.client.post('/api/model/train/', {'model_type': 'svm'}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_compare_ranks_models(self):
+        r = self.client.post('/api/model/compare/', {'threshold': 0.04}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(len(r.data['results']), 3)
+        aucs = [x['roc_auc'] for x in r.data['results']]
+        self.assertEqual(aucs, sorted(aucs, reverse=True))
+        self.assertEqual(r.data['best'], r.data['results'][0]['model_type'])
+
+    def test_compare_single_class_error(self):
+        r = self.client.post('/api/model/compare/', {'threshold': 0.99}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_history_versions(self):
+        self.assertEqual(self.client.get('/api/model/history/').data, [])
+        self.client.post('/api/model/train/', {'threshold': 0.04}, format='json')
+        self.client.post('/api/model/train/', {'threshold': 0.04, 'model_type': 'random_forest'}, format='json')
+        h = self.client.get('/api/model/history/').data
+        self.assertEqual([i['version'] for i in h], [2, 1])
+        self.assertEqual(h[0]['model_type'], 'random_forest')
+
+
+class InsightTests(BaseCase):
+    def rows(self, spike=True, trend=False):
+        out = []
+        for d in range(30):
+            day = date(2026, 3, 1) + timedelta(days=d)
+            rate = 0.02 + (0.002 * d if trend else 0)
+            out.append(f'{day},A,1000,{int(1000 * rate)}\n')
+            if spike and d == 20:
+                out[-1] = f'{day},A,1000,300\n'
+        return out
+
+    def test_zscore_finds_spike(self):
+        self.upload(self.rows())
+        r = self.client.get('/api/ai/anomalies/')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([a['date'] for a in r.data['anomalies']], ['2026-03-21'])
+        self.assertEqual(r.data['anomalies'][0]['direction'], 'high')
+
+    def test_iforest_runs_and_flat_data_has_no_zscore_anomaly(self):
+        self.upload(self.rows())
+        r = self.client.get('/api/ai/anomalies/?method=iforest')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('2026-03-21', [a['date'] for a in r.data['anomalies']])
+        self.upload(self.rows(spike=False))
+        self.assertEqual(self.client.get('/api/ai/anomalies/').data['anomalies'], [])
+
+    def test_too_few_days_skipped_and_validation(self):
+        self.upload(['2026-01-01,A,100,5\n', '2026-01-02,A,100,5\n'])
+        r = self.client.get('/api/ai/anomalies/')
+        self.assertEqual(r.data['skipped_lines'], ['A'])
+        self.assertEqual(self.client.get('/api/ai/anomalies/?method=x').status_code, 400)
+        self.assertEqual(self.client.get('/api/ai/forecast/?days=99').status_code, 400)
+
+    def test_forecast_trend_up(self):
+        self.upload(self.rows(spike=False, trend=True))
+        r = self.client.get('/api/ai/forecast/?days=5')
+        line = r.data['lines'][0]
+        self.assertEqual(line['trend'], 'up')
+        self.assertEqual(len(line['forecast']), 5)
+        self.assertEqual(line['forecast'][0]['date'], '2026-03-31')
+        self.assertGreater(line['forecast'][-1]['defect_rate'], line['forecast'][0]['defect_rate'])
+
+    def test_forecast_flat_and_no_dataset(self):
+        self.assertEqual(self.client.get('/api/ai/forecast/').status_code, 404)
+        self.upload(self.rows(spike=False))
+        self.assertEqual(self.client.get('/api/ai/forecast/').data['lines'][0]['trend'], 'flat')
+
+    def test_ai_page_renders(self):
+        r = self.client.get('/ai/')
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'AI 분석')

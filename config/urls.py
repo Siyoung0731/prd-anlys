@@ -22,6 +22,7 @@ from django.views.generic import TemplateView
 urlpatterns = [
     path('', TemplateView.as_view(template_name='analytics/index.html'), name='home'),
     path('monitor/', TemplateView.as_view(template_name='analytics/monitor.html'), name='monitor'),
+    path('ai/', TemplateView.as_view(template_name='analytics/ai.html'), name='ai'),
     path('admin/', admin.site.urls),
     path('api/', include('analytics.urls')),
 ]

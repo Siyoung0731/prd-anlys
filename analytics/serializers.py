@@ -1,6 +1,8 @@
 from rest_framework import serializers
 
 from .analysis import PERIODS
+from .insights import METHODS
+from .ml import MODEL_TYPES
 from .models import Dataset
 
 
@@ -34,6 +36,25 @@ class AnalysisQuerySerializer(serializers.Serializer):
 class TrainSerializer(serializers.Serializer):
     dataset = serializers.IntegerField(required=False)
     threshold = serializers.FloatField(required=False, default=0.03, min_value=0.0001, max_value=1.0)
+    model_type = serializers.ChoiceField(choices=list(MODEL_TYPES), default='logistic')
+
+
+class CompareSerializer(serializers.Serializer):
+    dataset = serializers.IntegerField(required=False)
+    threshold = serializers.FloatField(required=False, default=0.03, min_value=0.0001, max_value=1.0)
+
+
+class AnomalyQuerySerializer(serializers.Serializer):
+    dataset = serializers.IntegerField(required=False)
+    line = serializers.CharField(required=False)
+    method = serializers.ChoiceField(choices=list(METHODS), default='zscore')
+    threshold = serializers.FloatField(required=False, default=3.0, min_value=1.0, max_value=10.0)
+
+
+class ForecastQuerySerializer(serializers.Serializer):
+    dataset = serializers.IntegerField(required=False)
+    line = serializers.CharField(required=False)
+    days = serializers.IntegerField(required=False, default=7, min_value=1, max_value=30)
 
 
 class PredictSerializer(serializers.Serializer):

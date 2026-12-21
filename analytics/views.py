@@ -5,12 +5,15 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import analysis, ml, monitor
+from . import analysis, insights, ml, monitor
 from .csv_validation import CSVValidationError, parse_and_validate
 from .models import Dataset, ProductionRecord
 from .serializers import (
     AnalysisQuerySerializer,
+    AnomalyQuerySerializer,
+    CompareSerializer,
     DatasetSerializer,
+    ForecastQuerySerializer,
     PredictSerializer,
     TrainSerializer,
 )
@@ -66,6 +69,22 @@ class IndexView(APIView):
                         "GET": "A/B/C 라인 현재 상태·추이",
                         "POST (monitor/tick/)": "시뮬레이션 측정값 1회 생성",
                     },
+                },
+                "model_compare": {
+                    "url": base + "model/compare/",
+                    "methods": {"POST": '{"threshold": 0.03, "dataset": 1} - 모델별 교차검증 비교'},
+                },
+                "model_history": {
+                    "url": base + "model/history/",
+                    "methods": {"GET": "학습 이력"},
+                },
+                "ai_anomalies": {
+                    "url": base + "ai/anomalies/",
+                    "methods": {"GET": "?method=zscore|iforest&threshold=3&line=&dataset="},
+                },
+                "ai_forecast": {
+                    "url": base + "ai/forecast/",
+                    "methods": {"GET": "?days=7&line=&dataset="},
                 },
                 "model_predict": {
                     "url": base + "model/predict/",
@@ -131,10 +150,56 @@ class TrainView(APIView):
             return err
         df = analysis.load_frame(ds.id)
         try:
-            info = ml.train(df, ds.id, s.validated_data["threshold"])
+            info = ml.train(
+                df, ds.id, s.validated_data["threshold"], s.validated_data["model_type"]
+            )
         except ml.ModelError as exc:
             return Response({"error": str(exc)}, status=400)
         return Response(info, status=status.HTTP_201_CREATED)
+
+
+class CompareView(APIView):
+    def post(self, request):
+        s = CompareSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        ds, err = _resolve_dataset(s.validated_data.get("dataset"))
+        if err:
+            return err
+        try:
+            out = ml.compare(analysis.load_frame(ds.id), s.validated_data["threshold"])
+        except ml.ModelError as exc:
+            return Response({"error": str(exc)}, status=400)
+        return Response({"dataset": ds.id, **out})
+
+
+class HistoryView(APIView):
+    def get(self, request):
+        return Response(ml.history())
+
+
+class AnomalyView(APIView):
+    def get(self, request):
+        q = AnomalyQuerySerializer(data=request.query_params)
+        q.is_valid(raise_exception=True)
+        p = q.validated_data
+        ds, err = _resolve_dataset(p.get("dataset"))
+        if err:
+            return err
+        df = analysis.load_frame(ds.id, p.get("line"))
+        out = insights.anomalies(df, p.get("line"), p["method"], p["threshold"])
+        return Response({"dataset": ds.id, **out})
+
+
+class ForecastView(APIView):
+    def get(self, request):
+        q = ForecastQuerySerializer(data=request.query_params)
+        q.is_valid(raise_exception=True)
+        p = q.validated_data
+        ds, err = _resolve_dataset(p.get("dataset"))
+        if err:
+            return err
+        df = analysis.load_frame(ds.id, p.get("line"))
+        return Response({"dataset": ds.id, **insights.forecast(df, p.get("line"), p["days"])})
 
 
 class PredictView(APIView):
