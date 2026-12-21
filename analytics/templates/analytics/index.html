@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>생산 실적 분석</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#1d2530; --mute:#6b7685; --line:#e2e6ec; --accent:#2457d6; --bad:#c9342b; --ok:#1f8a4c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 "Segoe UI","Malgun Gothic",system-ui,sans-serif; }
+  header { background:var(--ink); color:#fff; padding:18px 24px; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:2px 0 0; color:#aeb7c4; font-size:13px; }
+  header a { color:#aeb7c4; }
+  main { max-width:1000px; margin:20px auto; padding:0 16px; display:grid; gap:16px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:18px 20px; }
+  h2 { margin:0 0 4px; font-size:16px; }
+  .hint { margin:0 0 14px; color:var(--mute); font-size:13px; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; }
+  label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--mute); }
+  input, select, button { font:inherit; padding:7px 10px; border:1px solid #c5ccd6; border-radius:6px; background:#fff; color:var(--ink); }
+  label.check { flex-direction:row; align-items:center; gap:5px; font-size:14px; color:var(--ink); padding-bottom:8px; }
+  label.check input { padding:0; }
+  button { background:var(--accent); border-color:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:wait; }
+  .msg { margin-top:12px; font-size:14px; }
+  .msg.err { color:var(--bad); } .msg.ok { color:var(--ok); }
+  .msg ul { margin:6px 0 0; padding-left:20px; }
+  .cards { display:flex; flex-wrap:wrap; gap:12px; margin:14px 0; }
+  .card { flex:1 1 150px; border:1px solid var(--line); border-radius:6px; padding:10px 14px; }
+  .card b { display:block; font-size:22px; }
+  .card span { font-size:12px; color:var(--mute); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { padding:7px 10px; border-bottom:1px solid var(--line); text-align:right; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
+  th { font-size:12px; color:var(--mute); font-weight:600; }
+  .bar { display:inline-block; vertical-align:middle; height:8px; background:var(--bad); border-radius:4px; margin-left:8px; opacity:.75; }
+  .meter { height:14px; background:#e9edf3; border-radius:7px; overflow:hidden; margin:8px 0; max-width:420px; }
+  .meter i { display:block; height:100%; background:var(--ok); }
+  .meter i.hot { background:var(--bad); }
+  dl { display:grid; grid-template-columns:max-content 1fr; gap:3px 14px; margin:12px 0 0; font-size:14px; }
+  dt { color:var(--mute); } dd { margin:0; }
+  .empty { color:var(--mute); font-size:14px; padding:10px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>생산 실적 분석</h1>
+  <p>CSV 업로드 → 라인·기간별 집계 → 불량 예측 &nbsp;·&nbsp; <a href="/api/?format=json">API 목록(JSON)</a></p>
+</header>
+<main>
+
+  <section id="upload">
+    <h2>1. 데이터 업로드</h2>
+    <p class="hint">필수 컬럼: <code>date</code>(YYYY-MM-DD), <code>line</code>, <code>produced_qty</code>, <code>defect_qty</code></p>
+    <form id="upload-form" class="row">
+      <label>CSV 파일<input type="file" name="file" accept=".csv,text/csv" required></label>
+      <button type="submit">업로드</button>
+    </form>
+    <div id="upload-msg" class="msg"></div>
+  </section>
+
+  <section id="analysis">
+    <h2>2. 분석 결과</h2>
+    <p class="hint">라인별·기간별 생산량과 불량률</p>
+    <form id="analysis-form" class="row">
+      <label>데이터셋<select name="dataset"></select></label>
+      <label class="check"><input type="checkbox" name="g_line" checked>라인별</label>
+      <label class="check"><input type="checkbox" name="g_period" checked>기간별</label>
+      <label>기간 단위
+        <select name="period"><option value="month">월</option><option value="week">주</option><option value="day">일</option></select>
+      </label>
+      <label>라인<select name="line"><option value="">전체</option></select></label>
+      <label>시작일<input type="date" name="start"></label>
+      <label>종료일<input type="date" name="end"></label>
+      <button type="submit">조회</button>
+    </form>
+    <div id="analysis-msg" class="msg"></div>
+    <div id="analysis-out"></div>
+  </section>
+
+  <section id="train">
+    <h2>3. 모델 학습</h2>
+    <p class="hint">불량률이 기준값 이상인 기록을 "불량"으로 보고 로지스틱 회귀 모델을 학습합니다. 선택한 데이터셋(위 2번)을 사용합니다.</p>
+    <form id="train-form" class="row">
+      <label>불량 기준 (불량률, 0.03 = 3%)<input type="number" name="threshold" value="0.03" step="0.001" min="0.001" max="1" required></label>
+      <button type="submit">학습</button>
+    </form>
+    <div id="train-msg" class="msg"></div>
+    <div id="model-info"></div>
+  </section>
+
+  <section id="predict">
+    <h2>4. 불량 예측</h2>
+    <p class="hint">학습된 모델로 입력 조건의 불량 발생 확률을 계산합니다.</p>
+    <form id="predict-form" class="row">
+      <label>라인<select name="line" required></select></label>
+      <label>생산량<input type="number" name="produced_qty" value="700" min="1" step="1" required></label>
+      <label>날짜<input type="date" name="date" required></label>
+      <button type="submit">예측</button>
+    </form>
+    <div id="predict-msg" class="msg"></div>
+    <div id="predict-out"></div>
+  </section>
+
+</main>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const pct = v => (v * 100).toFixed(2) + '%';
+const num = v => Number(v).toLocaleString('ko-KR');
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
+  kids.flat().forEach(k => e.append(k));
+  return e;
+}
+function say(box, text, kind, items) {
+  box.className = 'msg ' + (kind || '');
+  box.replaceChildren(text);
+  if (items && items.length) box.append(el('ul', {}, items.map(i => el('li', {textContent: i}))));
+}
+function errorLines(data) {
+  // Turn API error payloads (custom or DRF field errors) into readable lines.
+  if (!data) return [];
+  const out = [];
+  (data.details || []).forEach(d => {
+    if (d.missing_columns) out.push('누락된 컬럼: ' + d.missing_columns.join(', '));
+    else out.push(`${d.row}행 · ${d.field}: ${d.error}`);
+  });
+  Object.entries(data).forEach(([k, v]) => {
+    if (!['error', 'details'].includes(k)) out.push(`${k}: ${[].concat(v).join(' ')}`);
+  });
+  return out;
+}
+async function api(path, opts) {
+  const r = await fetch('/api/' + path, opts);
+  let data = null;
+  try { data = await r.json(); } catch (_) {}
+  return {ok: r.ok, status: r.status, data};
+}
+function busy(form, on) { form.querySelectorAll('button').forEach(b => b.disabled = on); }
+
+// ---- datasets
+async function loadDatasets(selectId) {
+  const {data} = await api('uploads/');
+  const sel = $('#analysis-form [name=dataset]');
+  sel.replaceChildren();
+  if (!data || !data.length) {
+    sel.append(el('option', {value: '', textContent: '(업로드된 데이터 없음)'}));
+    return;
+  }
+  data.forEach(d => sel.append(el('option', {
+    value: d.id, textContent: `#${d.id} ${d.filename} (${num(d.row_count)}행)`})));
+  if (selectId) sel.value = selectId;
+  await loadLines();
+}
+async function loadLines() {
+  const ds = $('#analysis-form [name=dataset]').value;
+  const sel = $('#analysis-form [name=line]');
+  sel.replaceChildren(el('option', {value: '', textContent: '전체'}));
+  if (!ds) return;
+  const {data} = await api(`analysis/?dataset=${ds}&group_by=line`);
+  (data?.results || []).forEach(r => sel.append(el('option', {value: r.line, textContent: r.line})));
+}
+$('#analysis-form [name=dataset]').addEventListener('change', loadLines);
+
+// ---- upload
+$('#upload-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const form = e.target, box = $('#upload-msg');
+  busy(form, true); say(box, '업로드 중…');
+  const {ok, data} = await api('uploads/', {method: 'POST', body: new FormData(form)});
+  busy(form, false);
+  if (ok) {
+    say(box, `업로드 완료: ${data.filename} (${num(data.row_count)}행)`, 'ok');
+    form.reset();
+    await loadDatasets(data.id);
+    runAnalysis();
+  } else {
+    say(box, data?.error || '업로드에 실패했습니다.', 'err', errorLines(data));
+  }
+});
+
+// ---- analysis
+async function runAnalysis() {
+  const f = $('#analysis-form'), box = $('#analysis-msg'), out = $('#analysis-out');
+  const q = new URLSearchParams();
+  const groups = [f.g_line.checked && 'line', f.g_period.checked && 'period'].filter(Boolean);
+  q.set('group_by', groups.join(','));
+  q.set('period', f.period.value);
+  ['dataset', 'line', 'start', 'end'].forEach(k => f[k].value && q.set(k, f[k].value));
+  if (!q.has('dataset')) { say(box, '먼저 CSV를 업로드하세요.'); out.replaceChildren(); return; }
+  say(box, '');
+  const {ok, data} = await api('analysis/?' + q);
+  if (!ok) { say(box, data?.error || '조회에 실패했습니다.', 'err', errorLines(data)); return; }
+
+  const s = data.summary, maxRate = Math.max(0.0001, ...data.results.map(r => r.defect_rate));
+  const cards = el('div', {className: 'cards'},
+    [['총 생산량', num(s.produced_qty)], ['총 불량 수', num(s.defect_qty)], ['불량률', pct(s.defect_rate)]]
+      .map(([l, v]) => el('div', {className: 'card'}, el('b', {textContent: v}), el('span', {textContent: l}))));
+  if (!data.results.length) {
+    out.replaceChildren(cards, el('div', {className: 'empty', textContent: groups.length ? '조건에 맞는 데이터가 없습니다.' : '그룹 기준(라인/기간)을 선택하면 상세 표가 나옵니다.'}));
+    return;
+  }
+  const cols = [];
+  if (groups.includes('line')) cols.push(['line', '라인']);
+  if (groups.includes('period')) cols.push(['period', '기간']);
+  const table = el('table', {},
+    el('thead', {}, el('tr', {}, [...cols.map(c => c[1]), '생산량', '불량 수', '불량률'].map(t => el('th', {textContent: t})))),
+    el('tbody', {}, data.results.map(r => el('tr', {},
+      cols.map(([k]) => el('td', {textContent: r[k]})),
+      el('td', {textContent: num(r.produced_qty)}),
+      el('td', {textContent: num(r.defect_qty)}),
+      el('td', {}, pct(r.defect_rate), el('span', {className: 'bar', style: `width:${Math.round(r.defect_rate / maxRate * 80)}px`}))))));
+  out.replaceChildren(cards, table);
+}
+$('#analysis-form').addEventListener('submit', e => { e.preventDefault(); runAnalysis(); });
+
+// ---- model
+function showModel(info) {
+  const rows = [
+    ['학습 데이터셋', '#' + info.dataset_id], ['불량 기준', pct(info.threshold) + ' 이상'],
+    ['학습 행 수', num(info.rows)], ['불량 비율', pct(info.defect_class_ratio)],
+    ['학습된 라인', info.lines.join(', ')],
+    ['검증 정확도', info.metrics?.accuracy != null ? info.metrics.accuracy : '데이터 부족으로 생략'],
+    ['검증 AUC', info.metrics?.roc_auc != null ? info.metrics.roc_auc : '데이터 부족으로 생략'],
+    ['학습 시각', new Date(info.trained_at).toLocaleString('ko-KR')],
+  ];
+  $('#model-info').replaceChildren(el('dl', {}, rows.flatMap(([k, v]) => [el('dt', {textContent: k}), el('dd', {textContent: String(v)})])));
+  const sel = $('#predict-form [name=line]');
+  sel.replaceChildren(...info.lines.map(l => el('option', {value: l, textContent: l})));
+}
+async function loadModel() {
+  const {ok, data} = await api('model/predict/');
+  if (ok) showModel(data);
+  else $('#predict-form [name=line]').replaceChildren(el('option', {value: '', textContent: '(모델을 먼저 학습하세요)'}));
+}
+$('#train-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const form = e.target, box = $('#train-msg');
+  const body = {threshold: parseFloat(form.threshold.value)};
+  const ds = $('#analysis-form [name=dataset]').value;
+  if (ds) body.dataset = parseInt(ds, 10);
+  busy(form, true); say(box, '학습 중…');
+  const {ok, data} = await api('model/train/', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  busy(form, false);
+  if (ok) { say(box, '학습이 완료되었습니다.', 'ok'); showModel(data); }
+  else say(box, data?.error || '학습에 실패했습니다.', 'err', errorLines(data));
+});
+
+// ---- predict
+$('#predict-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const form = e.target, box = $('#predict-msg'), out = $('#predict-out');
+  const body = {line: form.line.value, produced_qty: parseInt(form.produced_qty.value, 10), date: form.date.value};
+  busy(form, true); say(box, ''); out.replaceChildren();
+  const {ok, data} = await api('model/predict/', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  busy(form, false);
+  if (!ok) { say(box, data?.error || '예측에 실패했습니다.', 'err', errorLines(data)); return; }
+  const p = data.defect_probability;
+  out.replaceChildren(
+    el('div', {className: 'cards'}, el('div', {className: 'card'},
+      el('b', {textContent: pct(p), style: `color:${data.predicted_defect ? 'var(--bad)' : 'var(--ok)'}`}),
+      el('span', {textContent: data.predicted_defect ? '불량 발생 가능성 높음' : '불량 발생 가능성 낮음'}))),
+    el('div', {className: 'meter'}, el('i', {className: data.predicted_defect ? 'hot' : '', style: `width:${p * 100}%`})),
+    el('div', {className: 'hint', textContent: data.note}));
+});
+
+$('#predict-form [name=date]').valueAsDate = new Date();
+loadDatasets().then(runAnalysis);
+loadModel();
+</script>
+</body>
+</html>

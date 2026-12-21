@@ -1,0 +1,4 @@
+models/
+db.sqlite3
+.venv/
+__pycache__/
