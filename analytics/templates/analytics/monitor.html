@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>라인 모니터링</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#1d2530; --mute:#6b7685; --line:#e2e6ec; --accent:#2457d6;
+          --ok:#1f8a4c; --warn:#c77a00; --bad:#c9342b; --stop:#6b7685; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 "Segoe UI","Malgun Gothic",system-ui,sans-serif; }
+  header { background:var(--ink); color:#fff; padding:18px 24px; display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:2px 0 0; color:#aeb7c4; font-size:13px; }
+  header a { color:#aeb7c4; }
+  .ctl { display:flex; gap:14px; align-items:center; font-size:13px; color:#aeb7c4; }
+  .ctl label { display:flex; gap:5px; align-items:center; color:#fff; }
+  main { max-width:1200px; margin:20px auto; padding:0 16px; display:grid; gap:16px; }
+  #alerts { display:grid; gap:6px; }
+  .alert { padding:8px 14px; border-radius:6px; font-size:14px; border:1px solid; }
+  .alert.danger { background:#fdecea; border-color:#f0b9b4; color:var(--bad); }
+  .alert.warning { background:#fff4e0; border-color:#f1d49b; color:var(--warn); }
+  .alert.idle { background:#eef0f3; border-color:#d3d8df; color:var(--stop); }
+  .ok-banner { padding:8px 14px; border-radius:6px; font-size:14px; background:#e8f5ed; border:1px solid #b7dfc6; color:var(--ok); }
+  #grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:16px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px 18px; border-top:4px solid var(--stop); }
+  .panel.running { border-top-color:var(--ok); } .panel.running.warning { border-top-color:var(--warn); }
+  .panel.running.danger { border-top-color:var(--bad); } .panel.idle { border-top-color:var(--stop); }
+  .head { display:flex; justify-content:space-between; align-items:center; }
+  .head h2 { margin:0; font-size:18px; }
+  .badge { font-size:12px; font-weight:600; color:#fff; padding:2px 10px; border-radius:10px; background:var(--stop); }
+  .badge.running { background:var(--ok); } .badge.idle { background:var(--stop); }
+  .badge.q { margin-left:6px; } .badge.warning { background:var(--warn); } .badge.danger { background:var(--bad); }
+  .panel.idle .kpis, .panel.idle svg { opacity:.45; }
+  .kpis { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:12px 0 6px; }
+  .kpi b { display:block; font-size:22px; } .kpi span { font-size:12px; color:var(--mute); }
+  .kpi b.warning { color:var(--warn); } .kpi b.danger { color:var(--bad); }
+  svg { width:100%; height:110px; display:block; }
+  .foot { font-size:12px; color:var(--mute); display:flex; justify-content:space-between; margin-top:4px; }
+  .hint { font-size:12px; color:var(--mute); }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>라인 모니터링 (A · B · C)</h1>
+    <p><a href="/">← 생산 실적 분석</a> &nbsp;·&nbsp; <span id="clock">-</span></p>
+  </div>
+  <div class="ctl">
+    <label><input type="checkbox" id="sim" checked>시뮬레이션 데이터 생성</label>
+    <span id="state">연결 중…</span>
+  </div>
+</header>
+<main>
+  <div id="alerts"></div>
+  <div id="grid"></div>
+  <p class="hint">가동: 최근 측정에서 생산 중 / 비가동: 생산량 0 또는 20초 이상 측정 없음. 가동 중인 라인의 불량률 기준: <span id="thr">-</span>.
+    예측 위험도는 <a href="/">분석 화면</a>에서 모델을 학습하면 표시됩니다. 실제 설비 연동 시에는 시뮬레이션을 끄고 LineReading에 측정값을 적재하세요.</p>
+</main>
+<script>
+const INTERVAL = 3000;
+const LABEL = {running:'가동', idle:'비가동'};
+const QLABEL = {warning:'불량 경고', danger:'불량 위험'};
+const pct = v => (v * 100).toFixed(2) + '%';
+const num = v => Number(v).toLocaleString('ko-KR');
+const NS = 'http://www.w3.org/2000/svg';
+const $ = s => document.querySelector(s);
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, props);
+  kids.flat().forEach(k => e.append(k));
+  return e;
+}
+function sv(tag, attrs = {}) {
+  const e = document.createElementNS(NS, tag);
+  Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
+  return e;
+}
+
+// 불량률 추이 + 경고/위험 기준선
+function chart(series, th) {
+  const W = 400, H = 110, P = 4;
+  const svg = sv('svg', {viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none'});
+  const max = Math.max(th.danger * 1.4, ...series.map(s => s.defect_rate));
+  const y = v => H - P - (v / max) * (H - 2 * P);
+  [[th.warning, '#c77a00'], [th.danger, '#c9342b']].forEach(([v, c]) =>
+    svg.append(sv('line', {x1: 0, x2: W, y1: y(v), y2: y(v), stroke: c, 'stroke-dasharray': '4 4', 'stroke-width': 1, opacity: .6})));
+  if (series.length > 1) {
+    const x = i => P + i * (W - 2 * P) / (series.length - 1);
+    svg.append(sv('polyline', {fill: 'none', stroke: '#2457d6', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke',
+      points: series.map((s, i) => `${x(i)},${y(s.defect_rate)}`).join(' ')}));
+  }
+  return svg;
+}
+
+function panel(l, th) {
+  const w = l.window, cls = l.status + (l.quality && l.quality !== 'normal' ? ' ' + l.quality : '');
+  const rateCls = w.defect_rate >= th.danger ? 'danger' : w.defect_rate >= th.warning ? 'warning' : '';
+  const kpi = (v, label, c = '') => el('div', {className: 'kpi'}, el('b', {textContent: v, className: c}), el('span', {textContent: label}));
+  const p = l.predicted_defect_probability;
+  return el('div', {className: 'panel ' + cls},
+    el('div', {className: 'head'}, el('h2', {textContent: l.line + ' 라인'}), el('span', {}, el('span', {className: 'badge ' + l.status, textContent: LABEL[l.status]}),
+        l.quality && QLABEL[l.quality] ? el('span', {className: 'badge q ' + l.quality, textContent: QLABEL[l.quality]}) : '')),
+    el('div', {className: 'kpis'},
+      kpi(num(w.produced_qty), '생산량 (최근 20회)'),
+      kpi(pct(w.uptime_rate), '가동률'),
+      kpi(pct(w.defect_rate), '불량률', rateCls)),
+    chart(l.series, th),
+    el('div', {className: 'foot'},
+      el('span', {textContent: l.latest ? `최근 측정 ${new Date(l.latest.recorded_at).toLocaleTimeString('ko-KR')} · ${l.latest.produced_qty}개` : '측정값 없음'}),
+      el('span', {textContent: p == null ? '예측 위험도: -' : `예측 불량 확률 ${pct(p)}`})));
+}
+
+async function refresh() {
+  try {
+    if ($('#sim').checked) await fetch('/api/monitor/tick/', {method: 'POST'});
+    const r = await fetch('/api/monitor/');
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    $('#thr').textContent = `${pct(d.thresholds.warning)} 이상 경고, ${pct(d.thresholds.danger)} 이상 위험`;
+    $('#grid').replaceChildren(...d.lines.map(l => panel(l, d.thresholds)));
+    $('#alerts').replaceChildren(...(d.alerts.length
+      ? d.alerts.map(a => el('div', {className: 'alert ' + a.type,
+          textContent: a.type === 'idle' ? `${a.line} 라인이 비가동 상태입니다.` : `${a.line} 라인 불량률 ${pct(a.defect_rate)} — ${QLABEL[a.type]}`}))
+      : [el('div', {className: 'ok-banner', textContent: '모든 라인 이상 없음'})]));
+    $('#clock').textContent = new Date(d.server_time).toLocaleString('ko-KR');
+    $('#state').textContent = '● 실시간 (3초 갱신)';
+  } catch (e) {
+    $('#state').textContent = '○ 연결 끊김 — 재시도 중';
+  }
+}
+refresh();
+setInterval(refresh, INTERVAL);
+</script>
+</body>
+</html>

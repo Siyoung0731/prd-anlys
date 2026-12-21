@@ -8,4 +8,6 @@ urlpatterns = [
     path('analysis/', views.AnalysisView.as_view()),
     path('model/train/', views.TrainView.as_view()),
     path('model/predict/', views.PredictView.as_view()),
+    path('monitor/', views.MonitorView.as_view()),
+    path('monitor/tick/', views.MonitorTickView.as_view()),
 ]

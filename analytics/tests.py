@@ -156,3 +156,37 @@ class HomePageTests(BaseCase):
         self.assertIn('uploads', self.client.get('/api/').json())
         r = self.client.get('/api/?format=json', HTTP_ACCEPT='text/html,application/xhtml+xml,*/*;q=0.8')
         self.assertIn('uploads', r.json())
+
+
+class MonitorTests(APITestCase):
+    def test_snapshot_has_three_lines_idle_without_data(self):
+        r = self.client.get('/api/monitor/')
+        self.assertEqual([l['line'] for l in r.data['lines']], ['A', 'B', 'C'])
+        self.assertTrue(all(l['status'] == 'idle' for l in r.data['lines']))
+
+    def test_tick_creates_reading_per_line_and_status_is_live(self):
+        for _ in range(3):
+            self.assertEqual(self.client.post('/api/monitor/tick/').status_code, 201)
+        r = self.client.get('/api/monitor/')
+        for l in r.data['lines']:
+            self.assertEqual(len(l['series']), 3)
+            self.assertIn(l['status'], ('running', 'idle'))
+
+    def test_high_defect_rate_is_danger(self):
+        from django.utils import timezone
+        from analytics.models import LineReading
+        LineReading.objects.create(line='A', recorded_at=timezone.now(), produced_qty=100, defect_qty=9)
+        a = self.client.get('/api/monitor/').data['lines'][0]
+        self.assertEqual((a['status'], a['quality']), ('running', 'danger'))
+        alerts = {x['line']: x['type'] for x in self.client.get('/api/monitor/').data['alerts']}
+        self.assertEqual(alerts, {'A': 'danger', 'B': 'idle', 'C': 'idle'})
+
+    def test_monitor_page_renders(self):
+        self.assertEqual(self.client.get('/monitor/').status_code, 200)
+
+    def test_zero_output_is_idle(self):
+        from django.utils import timezone
+        from analytics.models import LineReading
+        LineReading.objects.create(line='C', recorded_at=timezone.now(), produced_qty=0, defect_qty=0)
+        c = self.client.get('/api/monitor/').data['lines'][2]
+        self.assertEqual((c['status'], c['quality']), ('idle', None))
